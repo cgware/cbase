@@ -861,10 +861,10 @@ static int t_dst()
 
 static int t_print()
 {
-	int ret	      = 0;
-	int count     = 0;
-	char small[1] = {0};
-	char buf[128] = {0};
+	int ret           = 0;
+	int count         = 0;
+	char small_buf[1] = {0};
+	char buf[128]     = {0};
 #ifdef C_LINUX
 	wchar_t bad_wstr[2] = {(wchar_t)0xD800, 0};
 #endif
@@ -872,9 +872,9 @@ static int t_print()
 	EXPECT(c_printf(NULL), -1);
 
 	EXPECT(c_sprintf(NULL, 0, 0, ""), 0);
-	EXPECT(c_sprintf(small, sizeof(small), 0, ""), 0);
-	EXPECT(c_sprintf(small, sizeof(small), 0, "%"), -1);
-	EXPECT(c_sprintf(small, sizeof(small), 0, "%n", &count), -1);
+	EXPECT(c_sprintf(small_buf, sizeof(small_buf), 0, ""), 0);
+	EXPECT(c_sprintf(small_buf, sizeof(small_buf), 0, "%"), -1);
+	EXPECT(c_sprintf(small_buf, sizeof(small_buf), 0, "%n", &count), -1);
 	EXPECT(c_sprintv(NULL, 0, 0, NULL, NULL), -1);
 	EXPECT(c_sprintf(buf, sizeof(buf), 0, "%%"), 1);
 	EXPECT(c_sprintf(buf, sizeof(buf), 0, "%*d", 3, 1), 3);
@@ -891,7 +891,7 @@ static int t_print()
 #else
 	EXPECT(c_sprintf(buf, sizeof(buf), 0, "%I64d", 1), 64);
 #endif
-	EXPECT(c_sprintf(small, sizeof(small), 0, "%q"), -1);
+	EXPECT(c_sprintf(small_buf, sizeof(small_buf), 0, "%q"), -1);
 #ifdef C_LINUX
 	EXPECT(c_sprintf(buf, sizeof(buf), 0, "%ls", bad_wstr) < 0, 1);
 #endif
