@@ -8,21 +8,26 @@
 #ifdef C_LINUX
 	#include <dlfcn.h>
 	#include <errno.h>
+	#include <pthread.h>
 	#include <signal.h>
 	#include <spawn.h>
+	#include <stdatomic.h>
 	#include <stdlib.h>
 	#include <string.h>
+	#include <sys/socket.h>
 	#include <sys/wait.h>
 	#include <unistd.h>
 
-// Only the Linux test executable interposes these libc calls. Fail one call
-// on the test thread, and forward all other calls to libc.
 static _Thread_local enum {
 	FAULT_NONE,
 	FAULT_FDOPEN,
 	FAULT_SPAWN,
 	FAULT_WAIT_STATUS,
+	FAULT_THREAD,
 } fault;
+
+static atomic_int interrupt_accept;
+static atomic_int reject_peer;
 
 static void next_function(const char *name, void *function, size_t size)
 {
@@ -32,6 +37,46 @@ static void next_function(const char *name, void *function, size_t size)
 		abort();
 	}
 	memcpy(function, &symbol, size);
+}
+
+	#ifdef __GLIBC__
+typedef __SOCKADDR_ARG accept_addr_t;
+	#else
+typedef struct sockaddr *accept_addr_t;
+	#endif
+
+int accept4(int fd, accept_addr_t addr, socklen_t *len, int flags)
+{
+	if (atomic_exchange(&interrupt_accept, 0)) {
+		errno = EINTR;
+		return -1;
+	}
+	int (*next)(int, accept_addr_t, socklen_t *, int);
+	next_function("accept4", &next, sizeof(next));
+	return next(fd, addr, len, flags);
+}
+
+int getsockopt(int fd, int level, int name, void *value, socklen_t *len)
+{
+	int (*next)(int, int, int, void *, socklen_t *);
+	next_function("getsockopt", &next, sizeof(next));
+	int ret = next(fd, level, name, value, len);
+	if (!ret && level == SOL_SOCKET && name == SO_PEERCRED && *len == sizeof(struct ucred) && atomic_exchange(&reject_peer, 0)) {
+		struct ucred *peer = value;
+		peer->uid	   = geteuid() == 0 ? 1 : 0;
+	}
+	return ret;
+}
+
+int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start)(void *), void *arg)
+{
+	if (fault == FAULT_THREAD) {
+		fault = FAULT_NONE;
+		return EAGAIN;
+	}
+	int (*next)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+	next_function("pthread_create", &next, sizeof(next));
+	return next(thread, attr, start, arg);
 }
 
 FILE *fdopen(int fd, const char *mode)
@@ -121,5 +166,42 @@ int t_capture_unexpected_status(void)
 {
 	fault = FAULT_WAIT_STATUS;
 	return check_failure(CERR_UNKNOWN, 1);
+}
+
+int t_output_peer_failures(const char *self)
+{
+	char token[CPROC_OUTPUT_TOKEN_SIZE];
+	cproc_output_share_t *share = NULL;
+	atomic_store(&interrupt_accept, 1);
+	atomic_store(&reject_peer, 1);
+	if (cproc_output_share(&share, token, sizeof(token))) {
+		atomic_store(&interrupt_accept, 0);
+		atomic_store(&reject_peer, 0);
+		return 1;
+	}
+	// Each client is a separate executable. Only the server sees the injected
+	// interruption and foreign uid. A subsequent client must still succeed.
+	const char *client[] = {self, "--output-launch", token, "/bin/true", NULL};
+	int called	     = 0, code;
+	cerr_t err	     = cproc_run_capture(client, count_callbacks, &called, &code);
+	int failed	     = err || code != 1;
+	err		     = cproc_run_capture(client, count_callbacks, &called, &code);
+	failed |= err || code != 0;
+	cproc_output_unshare(share);
+	failed |= atomic_exchange(&reject_peer, 0);
+	failed |= atomic_exchange(&interrupt_accept, 0);
+	return failed;
+}
+
+int t_output_thread_failure(void)
+{
+	cproc_output_share_t *share = NULL;
+	char token[CPROC_OUTPUT_TOKEN_SIZE];
+	fault	   = FAULT_THREAD;
+	cerr_t err = cproc_output_share(&share, token, sizeof(token));
+	int failed = fault != FAULT_NONE || err != CERR_DESC || share != NULL;
+	fault	   = FAULT_NONE;
+	cproc_output_unshare(share);
+	return failed;
 }
 #endif

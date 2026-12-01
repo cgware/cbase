@@ -4,6 +4,7 @@
 
 #include "cproc.h"
 
+#include "cproc_output.h"
 #include "platform.h"
 
 #include <errno.h>
@@ -63,7 +64,7 @@ static cerr_t command_line(const char *const argv[], char **line)
 	return CERR_OK;
 }
 
-static cerr_t spawn_capture(const char *const argv[], int writer, child_t *child)
+static cerr_t spawn_child(const char *const argv[], int out, int errout, child_t *child)
 {
 	char *line;
 	cerr_t ret = command_line(argv, &line);
@@ -74,7 +75,7 @@ static cerr_t spawn_capture(const char *const argv[], int writer, child_t *child
 	STARTUPINFOEXA startup	    = {0};
 	startup.StartupInfo.cb	    = sizeof(startup);
 	startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-	HANDLE handles[2]	    = {NULL, NULL};
+	HANDLE handles[3]	    = {NULL, NULL, NULL};
 	HANDLE process		    = GetCurrentProcess();
 	HANDLE input		    = GetStdHandle(STD_INPUT_HANDLE);
 	ret			    = CERR_DESC;
@@ -87,12 +88,16 @@ static cerr_t spawn_capture(const char *const argv[], int writer, child_t *child
 	} else if (!DuplicateHandle(process, input, process, &handles[0], 0, TRUE, DUPLICATE_SAME_ACCESS)) {
 		goto done;
 	}
-	if (!DuplicateHandle(process, (HANDLE)_get_osfhandle(writer), process, &handles[1], 0, TRUE, DUPLICATE_SAME_ACCESS)) {
+	if (!DuplicateHandle(process, (HANDLE)_get_osfhandle(out), process, &handles[1], 0, TRUE, DUPLICATE_SAME_ACCESS)) {
+		goto done;
+	}
+	if (errout != out &&
+	    !DuplicateHandle(process, (HANDLE)_get_osfhandle(errout), process, &handles[2], 0, TRUE, DUPLICATE_SAME_ACCESS)) {
 		goto done;
 	}
 	startup.StartupInfo.hStdInput  = handles[0];
 	startup.StartupInfo.hStdOutput = handles[1];
-	startup.StartupInfo.hStdError  = handles[1];
+	startup.StartupInfo.hStdError  = handles[2] ? handles[2] : handles[1];
 
 	SIZE_T bytes = 0;
 	InitializeProcThreadAttributeList(NULL, 1, 0, &bytes);
@@ -103,8 +108,13 @@ static cerr_t spawn_capture(const char *const argv[], int writer, child_t *child
 	}
 	ret = CERR_UNKNOWN;
 	if (InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes)) {
-		if (UpdateProcThreadAttribute(
-			    startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles, sizeof(handles), NULL, NULL)) {
+		if (UpdateProcThreadAttribute(startup.lpAttributeList,
+					      0,
+					      PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+					      handles,
+					      (handles[2] ? 3 : 2) * sizeof(HANDLE),
+					      NULL,
+					      NULL)) {
 			PROCESS_INFORMATION info = {0};
 			if (CreateProcessA(
 				    NULL, line, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &startup.StartupInfo, &info)) {
@@ -122,6 +132,9 @@ static cerr_t spawn_capture(const char *const argv[], int writer, child_t *child
 	}
 	free(startup.lpAttributeList);
 done:
+	if (handles[2]) {
+		CloseHandle(handles[2]);
+	}
 	if (handles[1]) {
 		CloseHandle(handles[1]);
 	}
@@ -155,14 +168,14 @@ static cerr_t wait_child(child_t child, int *exit_code)
 extern char **environ;
 typedef pid_t child_t;
 
-static cerr_t spawn_capture(const char *const argv[], int writer, child_t *child)
+static cerr_t spawn_child(const char *const argv[], int out, int errout, child_t *child)
 {
 	posix_spawn_file_actions_t actions;
 	int err = posix_spawn_file_actions_init(&actions);
 	if (err == 0) {
-		err = posix_spawn_file_actions_adddup2(&actions, writer, STDOUT_FILENO);
+		err = posix_spawn_file_actions_adddup2(&actions, out, STDOUT_FILENO);
 		if (err == 0) {
-			err = posix_spawn_file_actions_adddup2(&actions, writer, STDERR_FILENO);
+			err = posix_spawn_file_actions_adddup2(&actions, errout, STDERR_FILENO);
 		}
 		if (err == 0) {
 			err = posix_spawnp(child, argv[0], &actions, NULL, (char *const *)argv, environ);
@@ -223,7 +236,7 @@ cerr_t cproc_run_capture(const char *const argv[], cproc_output_fn read_output, 
 		return CERR_DESC;
 	}
 	child_t child;
-	cerr_t ret = spawn_capture(argv, fds[1], &child);
+	cerr_t ret = spawn_child(argv, fds[1], fds[1], &child);
 	close_fd(fds[1]);
 	if (ret != CERR_OK) {
 		fclose(output);
@@ -240,4 +253,46 @@ cerr_t cproc_run_capture(const char *const argv[], cproc_output_fn read_output, 
 	}
 	cerr_t waited = wait_child(child, exit_code);
 	return ret == CERR_OK ? waited : ret;
+}
+
+cerr_t cproc_exec_shared(const char *token, const char *const argv[], int *exit_code)
+{
+	if (!exit_code) {
+		return CERR_VAL;
+	}
+	*exit_code = -1;
+	if (!token || !argv || !argv[0] || !argv[0][0]) {
+		return CERR_VAL;
+	}
+	int fds[2];
+	cerr_t err = cproc_output_connect(token, fds);
+	if (err) {
+		return err;
+	}
+#if defined(C_LINUX)
+	// Replace the launcher so CTest sees signals and can cancel the actual test.
+	for (int i = 0; i < 2; i++) {
+		if (fds[i] <= STDERR_FILENO) {
+			int copy = fcntl(fds[i], F_DUPFD_CLOEXEC, 3);
+			close(fds[i]);
+			fds[i] = copy;
+		}
+	}
+	if (dup2(fds[0], STDOUT_FILENO) < 0 || dup2(fds[1], STDERR_FILENO) < 0) {
+		err = CERR_DESC;
+	}
+	close(fds[0]);
+	close(fds[1]);
+	if (err) {
+		return err;
+	}
+	execvp(argv[0], (char *const *)argv);
+	return errno == ENOENT ? CERR_NOT_FOUND : CERR_UNKNOWN;
+#else
+	child_t child;
+	err = spawn_child(argv, fds[0], fds[1], &child);
+	close_fd(fds[0]);
+	close_fd(fds[1]);
+	return err ? err : wait_child(child, exit_code);
+#endif
 }

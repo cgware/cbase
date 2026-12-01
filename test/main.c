@@ -23,6 +23,7 @@
 #ifdef C_LINUX
 	#include <fcntl.h>
 	#include <signal.h>
+	#include <stdlib.h>
 	#include <sys/resource.h>
 	#include <unistd.h>
 #else
@@ -218,6 +219,151 @@ static cerr_t t_capture_output(FILE *output, void *user)
 	return !ferror(output) && cstreq(buf, user) ? CERR_OK : CERR_STATE;
 }
 
+static int t_output_owner(const char *self)
+{
+	cproc_output_share_t *share = NULL;
+	char token[CPROC_OUTPUT_TOKEN_SIZE];
+	if (cproc_output_share(&share, token, sizeof(token))) {
+		return 1;
+	}
+	int code;
+	const char *missing[] = {self, "--output-launch", token, "cbase-no-such-program-8B1E0D7243D44783", NULL};
+	cerr_t err	      = cproc_run_capture(missing, t_capture_output, "", &code);
+	int failed	      = err || code != 127;
+#ifdef C_LINUX
+	const char *closed[] = {self, "--output-closed", token, "cbase-no-such-program-8B1E0D7243D44783", NULL};
+	err		     = cproc_run_capture(closed, t_capture_output, "", &code);
+	failed |= err || code != 127;
+#endif
+	const char *launcher[] = {self, "--output-launch", token, self, "--capture-args", "two words", NULL};
+	err		       = cproc_run_capture(launcher, t_capture_output, "", &code);
+	cproc_output_unshare(share);
+	return failed || err ? 1 : code;
+}
+
+static int t_cproc_shared_output(void)
+{
+	int ret = 0, code;
+	char path[32768], short_buf[1];
+	EXPECT(cproc_executable_path(NULL, sizeof(path)), CERR_VAL);
+	EXPECT(cproc_executable_path(path, 0), CERR_VAL);
+	EXPECT(cproc_executable_path(short_buf, sizeof(short_buf)) != CERR_OK, 1);
+	EXPECT(cproc_executable_path(path, sizeof(path)), CERR_OK);
+	if (ret) {
+		return ret;
+	}
+
+	const char *owner[] = {path, "--output-owner", NULL};
+	EXPECT(cproc_run_capture(owner, t_capture_output, "out\nerr\032\n<two words>\n", &code), CERR_OK);
+	EXPECT(code, 23);
+
+	cproc_output_share_t *share = NULL;
+	EXPECT(cproc_output_share(NULL, short_buf, sizeof(short_buf)), CERR_VAL);
+	EXPECT(cproc_output_share(&share, NULL, 0), CERR_VAL);
+	EXPECT(cproc_output_share(&share, short_buf, sizeof(short_buf)) != CERR_OK, 1);
+	EXPECT(share == NULL, 1);
+	cproc_output_unshare(NULL);
+	EXPECT(cproc_exec_shared(NULL, owner, &code), CERR_VAL);
+	EXPECT(cproc_exec_shared("", owner, &code), CERR_VAL);
+	EXPECT(cproc_exec_shared("", NULL, &code), CERR_VAL);
+	EXPECT(cproc_exec_shared("", owner, NULL), CERR_VAL);
+	EXPECT(code, -1);
+	return ret;
+}
+
+#ifdef C_LINUX
+static int t_output_fd_limit(const char *token, rlim_t slots, cerr_t expected)
+{
+	struct rlimit saved;
+	if (getrlimit(RLIMIT_NOFILE, &saved)) {
+		return 1;
+	}
+	struct rlimit limit = saved;
+	limit.rlim_cur	    = slots;
+	if (setrlimit(RLIMIT_NOFILE, &limit)) {
+		return 1;
+	}
+	int code;
+	const char *args[] = {"/bin/false", NULL};
+	cerr_t err	   = cproc_exec_shared(token, args, &code);
+	int failed	   = err != expected || code != -1;
+	// All slots must be reusable, including any partially received rights.
+	for (int i = 0; i < (int)slots; i++) {
+		int fd = open("/dev/null", O_RDONLY);
+		failed |= fd != i;
+	}
+	for (int i = 0; i < (int)slots; i++) {
+		close(i);
+	}
+	return setrlimit(RLIMIT_NOFILE, &saved) || failed;
+}
+
+static int t_output_nomem(void)
+{
+	char token[CPROC_OUTPUT_TOKEN_SIZE];
+	cproc_output_share_t *share = NULL;
+	struct rlimit saved;
+	if (getrlimit(RLIMIT_AS, &saved)) {
+		return 1;
+	}
+	// Prevent heap growth in this subprocess, then drain any mapped heap.
+	struct rlimit limit = saved;
+	limit.rlim_cur	    = 0;
+	if (setrlimit(RLIMIT_AS, &limit)) {
+		return 1;
+	}
+	void **blocks = NULL;
+	for (size_t size = 256; size >= sizeof(void *); size /= 2) {
+		void **block;
+		while ((block = calloc(1, size))) {
+			*block = blocks;
+			blocks = block;
+		}
+	}
+	cerr_t err = cproc_output_share(&share, token, sizeof(token));
+	int failed = err != CERR_MEM || share != NULL;
+	cproc_output_unshare(share);
+	while (blocks) {
+		void **next = *blocks;
+		free(blocks);
+		blocks = next;
+	}
+	return setrlimit(RLIMIT_AS, &saved) || failed;
+}
+
+static int t_output_listener_limit(void)
+{
+	char token[CPROC_OUTPUT_TOKEN_SIZE];
+	cproc_output_share_t *share = NULL;
+	struct rlimit saved;
+	if (getrlimit(RLIMIT_NOFILE, &saved)) {
+		return 1;
+	}
+	// Leave room for the two stream copies but no listening socket.
+	int fds[2];
+	if (dup2(STDOUT_FILENO, STDIN_FILENO) < 0 || pipe(fds)) {
+		return 1;
+	}
+	struct rlimit limit = saved;
+	limit.rlim_cur	    = (rlim_t)fds[1] + 1;
+	close(fds[0]);
+	close(fds[1]);
+	if (setrlimit(RLIMIT_NOFILE, &limit)) {
+		return 1;
+	}
+	cerr_t err = cproc_output_share(&share, token, sizeof(token));
+	int failed = err != CERR_DESC || share != NULL;
+	cproc_output_unshare(share);
+	if (pipe(fds)) {
+		failed = 1;
+	} else {
+		close(fds[0]);
+		close(fds[1]);
+	}
+	return setrlimit(RLIMIT_NOFILE, &saved) || failed;
+}
+#endif
+
 static cerr_t t_capture_stop(FILE *output, void *user)
 {
 	(void)output;
@@ -251,6 +397,30 @@ static int t_cproc_capture(const char *self)
 int t_capture_fdopen_failure(void);
 int t_capture_spawn_nomem(void);
 int t_capture_unexpected_status(void);
+int t_output_peer_failures(const char *self);
+int t_output_thread_failure(void);
+
+static int t_output_owner_limits(const char *self)
+{
+	int ret		     = 0, code;
+	const char *closed[] = {self, "--output-muted", NULL};
+	EXPECT(cproc_run_capture(closed, t_capture_output, "", &code), CERR_OK);
+	EXPECT(code, 23);
+	const char *setup[] = {self, "--output-setup-limits", NULL};
+	EXPECT(cproc_run_capture(setup, t_capture_output, "", &code), CERR_OK);
+	EXPECT(code, 0);
+
+	char token[CPROC_OUTPUT_TOKEN_SIZE];
+	cproc_output_share_t *share = NULL;
+	if (cproc_output_share(&share, token, sizeof(token))) {
+		return 1;
+	}
+	const char *limited[] = {self, "--output-fd-limits", token, NULL};
+	EXPECT(cproc_run_capture(limited, t_capture_output, "", &code), CERR_OK);
+	EXPECT(code, 0);
+	cproc_output_unshare(share);
+	return ret;
+}
 
 static int t_capture_spawn_errors()
 {
@@ -280,8 +450,15 @@ static int t_capture_no_descriptors()
 	const char *args[] = {"/bin/true", NULL};
 	int code;
 	cerr_t err = cproc_run_capture(args, t_capture_output, "", &code);
-	int ret	   = 0;
+	char token[CPROC_OUTPUT_TOKEN_SIZE];
+	cproc_output_share_t *share = NULL;
+	cerr_t share_err	    = cproc_output_share(&share, token, sizeof(token));
+	cerr_t launch_err	    = cproc_exec_shared("unavailable", args, &code);
+	int ret			    = 0;
 	EXPECT(setrlimit(RLIMIT_NOFILE, &saved), 0);
+	EXPECT(share_err, CERR_DESC);
+	EXPECT(share == NULL, 1);
+	EXPECT(launch_err, CERR_DESC);
 	EXPECT(err, CERR_DESC);
 	EXPECT(code, -1);
 	return ret;
@@ -861,10 +1038,10 @@ static int t_dst()
 
 static int t_print()
 {
-	int ret           = 0;
-	int count         = 0;
+	int ret		  = 0;
+	int count	  = 0;
 	char small_buf[1] = {0};
-	char buf[128]     = {0};
+	char buf[128]	  = {0};
 #ifdef C_LINUX
 	wchar_t bad_wstr[2] = {(wchar_t)0xD800, 0};
 #endif
@@ -988,6 +1165,36 @@ static int t_type()
 
 int main(int argc, char **argv)
 {
+	if (argc == 2 && cstreq(argv[1], "--output-owner")) {
+		return t_output_owner(argv[0]);
+	}
+#ifdef C_LINUX
+	if (argc == 2 && cstreq(argv[1], "--output-muted")) {
+		close(STDOUT_FILENO);
+		close(STDERR_FILENO);
+		return t_output_owner(argv[0]);
+	}
+	if (argc == 2 && cstreq(argv[1], "--output-setup-limits")) {
+		return t_output_nomem() || t_output_listener_limit();
+	}
+	if (argc == 3 && cstreq(argv[1], "--output-fd-limits")) {
+		close(STDIN_FILENO);
+		close(STDOUT_FILENO);
+		close(STDERR_FILENO);
+		return t_output_fd_limit(argv[2], 2, CERR_CONN) || t_output_fd_limit(argv[2], 3, CERR_DESC);
+	}
+	if (argc == 4 && cstreq(argv[1], "--output-closed")) {
+		close(STDIN_FILENO);
+		close(STDOUT_FILENO);
+		close(STDERR_FILENO);
+		argv[1] = "--output-launch";
+	}
+#endif
+	if (argc >= 4 && cstreq(argv[1], "--output-launch")) {
+		int code;
+		cerr_t err = cproc_exec_shared(argv[2], (const char *const *)(argv + 3), &code);
+		return err == CERR_NOT_FOUND ? 127 : err ? 1 : code;
+	}
 	if (argc > 1 && cstreq(argv[1], "--capture-args")) {
 #ifdef C_WIN
 		_setmode(_fileno(stdout), _O_BINARY);
@@ -1020,9 +1227,13 @@ int main(int argc, char **argv)
 	EXPECT(t_cerr(), 0);
 	EXPECT(t_cproc(), 0);
 	EXPECT(t_cproc_capture(argv[0]), 0);
+	EXPECT(t_cproc_shared_output(), 0);
 	EXPECT(t_cfs_open_private(), 0);
 	EXPECT(t_cfs(), 0);
 #ifdef C_LINUX
+	EXPECT(t_output_owner_limits(argv[0]), 0);
+	EXPECT(t_output_thread_failure(), 0);
+	EXPECT(t_output_peer_failures(argv[0]), 0);
 	EXPECT(t_capture_spawn_errors(), 0);
 	EXPECT(t_capture_fdopen_failure(), 0);
 	EXPECT(t_capture_spawn_nomem(), 0);
