@@ -33,7 +33,6 @@ cerr_t cfs_open(const char *path, const char *mode, void **file)
 		return CERR_VAL;
 	}
 
-	errno = 0;
 #if defined(C_WIN)
 	switch (mode[0]) {
 	case 'r':
@@ -41,14 +40,17 @@ cerr_t cfs_open(const char *path, const char *mode, void **file)
 	case 'a': break;
 	default: return CERR_VAL;
 	}
-	fopen_s((FILE **)file, path, mode);
+	FILE *stream;
+	int err = fopen_s(&stream, path, mode);
+	*file	= stream;
 #else
-	*file = fopen(path, mode);
+	*file	= fopen(path, mode);
+	int err = *file == NULL ? errno : 0;
 #endif
 
 	cerr_t ret = CERR_UNKNOWN;
 
-	switch (errno) {
+	switch (err) {
 #if defined(C_WIN)
 	case 0: ret = CERR_OK; break;
 	case EACCES: ret = cfs_isdir(path) ? CERR_TYPE : CERR_UNKNOWN; break;
