@@ -27,7 +27,7 @@ int cproc_system(const char *cmd)
 	return ret;
 }
 
-int cproc_getpid()
+int cproc_getpid(void)
 {
 #if defined(C_LINUX)
 	return getpid();

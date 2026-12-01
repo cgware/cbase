@@ -1,11 +1,17 @@
 #ifndef CPROC_H
 #define CPROC_H
 
+#include "cerr.h"
+
 #include <stddef.h>
+#include <stdio.h>
 
 int cproc_system(const char *cmd);
 
-int cproc_getpid();
+typedef cerr_t (*cproc_output_fn)(FILE *output, void *user);
+cerr_t cproc_run_capture(const char *const argv[], cproc_output_fn read_output, void *user, int *exit_code);
+
+int cproc_getpid(void);
 int cproc_gethostname(char *name, size_t len);
 
 const char *cproc_getenv(const char *name);

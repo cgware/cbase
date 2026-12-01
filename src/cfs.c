@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 
 #if defined(C_WIN)
 	#include <windows.h>
@@ -59,9 +60,25 @@ cerr_t cfs_open(const char *path, const char *mode, void **file)
 	case EINVAL: ret = CERR_VAL; break;
 #endif
 	case ENOENT: ret = CERR_NOT_FOUND; break;
+	case EEXIST: ret = CERR_EXIST; break;
 	}
 
 	return ret;
+}
+
+cerr_t cfs_open_private(const char *path, const char *mode, void **file)
+{
+	char private_mode[sizeof("w+bxN")];
+	if (mode == NULL || strlen(mode) > sizeof(private_mode) - 2) {
+		return CERR_VAL;
+	}
+
+#if defined(C_WIN)
+	snprintf(private_mode, sizeof(private_mode), "%sN", mode);
+#else
+	snprintf(private_mode, sizeof(private_mode), "%se", mode);
+#endif
+	return cfs_open(path, private_mode, file);
 }
 
 cerr_t cfs_close(void *file)

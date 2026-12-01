@@ -21,7 +21,14 @@
 #include <time.h>
 #include <wchar.h>
 #ifdef C_LINUX
+	#include <fcntl.h>
+	#include <signal.h>
+	#include <sys/resource.h>
 	#include <unistd.h>
+#else
+	#include <fcntl.h>
+	#include <io.h>
+	#include <windows.h>
 #endif
 
 #define EXPECT(_act, _exp)                                                                                                                 \
@@ -200,6 +207,150 @@ static int t_cproc()
 	EXPECT(cproc_unsetenv(env), 0);
 	EXPECT(cproc_getenv(env), NULL);
 
+	return ret;
+}
+
+static cerr_t t_capture_output(FILE *output, void *user)
+{
+	char buf[256];
+	size_t n = fread(buf, 1, sizeof(buf) - 1, output);
+	buf[n]	 = '\0';
+	return !ferror(output) && cstreq(buf, user) ? CERR_OK : CERR_STATE;
+}
+
+static cerr_t t_capture_stop(FILE *output, void *user)
+{
+	(void)output;
+	(void)user;
+	return CERR_STATE;
+}
+
+static int t_cproc_capture(const char *self)
+{
+	int ret = 0;
+	int code;
+	const char *args[] = {self, "--capture-args", "", "two words", "a\\\"b", "C:\\trailing slash\\", "$x & (y);", NULL};
+	char expected[]	   = "out\nerr\032\n<>\n<two words>\n<a\\\"b>\n<C:\\trailing slash\\>\n<$x & (y);>\n";
+	EXPECT(cproc_run_capture(args, t_capture_output, expected, &code), CERR_OK);
+	EXPECT(code, 23);
+
+	const char *large[] = {self, "--capture-large", NULL};
+	EXPECT(cproc_run_capture(large, t_capture_stop, NULL, &code), CERR_STATE);
+	EXPECT(code, 0);
+
+	const char *missing[] = {"cbase-no-such-program-8B1E0D7243D44783", NULL};
+	EXPECT(cproc_run_capture(missing, t_capture_stop, NULL, &code), CERR_NOT_FOUND);
+	EXPECT(code, -1);
+	EXPECT(cproc_run_capture(NULL, t_capture_stop, NULL, &code), CERR_VAL);
+	EXPECT(cproc_run_capture(args, NULL, NULL, &code), CERR_VAL);
+	EXPECT(cproc_run_capture(args, t_capture_stop, NULL, NULL), CERR_VAL);
+	return ret;
+}
+
+#ifdef C_LINUX
+int t_capture_fdopen_failure(void);
+int t_capture_spawn_nomem(void);
+int t_capture_unexpected_status(void);
+
+static int t_capture_spawn_errors()
+{
+	int ret = 0;
+	int code;
+	const char *directory[] = {"/", NULL};
+	EXPECT(cproc_run_capture(directory, t_capture_stop, NULL, &code), CERR_UNKNOWN);
+	EXPECT(code, -1);
+
+	const char *signaled[] = {"/bin/sh", "-c", "kill -KILL $$", NULL};
+	EXPECT(cproc_run_capture(signaled, t_capture_output, "", &code), CERR_OK);
+	EXPECT(code, 128 + SIGKILL);
+	return ret;
+}
+
+static int t_capture_no_descriptors()
+{
+	struct rlimit saved;
+	if (getrlimit(RLIMIT_NOFILE, &saved)) {
+		return 1;
+	}
+	struct rlimit limit = saved;
+	limit.rlim_cur	    = 0;
+	if (setrlimit(RLIMIT_NOFILE, &limit)) {
+		return 1;
+	}
+	const char *args[] = {"/bin/true", NULL};
+	int code;
+	cerr_t err = cproc_run_capture(args, t_capture_output, "", &code);
+	int ret	   = 0;
+	EXPECT(setrlimit(RLIMIT_NOFILE, &saved), 0);
+	EXPECT(err, CERR_DESC);
+	EXPECT(code, -1);
+	return ret;
+}
+
+static int t_capture_no_wait_status()
+{
+	struct sigaction saved;
+	struct sigaction ignore = {.sa_handler = SIG_IGN};
+	sigemptyset(&ignore.sa_mask);
+	if (sigaction(SIGCHLD, &ignore, &saved)) {
+		return 1;
+	}
+	const char *args[] = {"/bin/true", NULL};
+	int code;
+	cerr_t err = cproc_run_capture(args, t_capture_output, "", &code);
+	int ret	   = 0;
+	EXPECT(sigaction(SIGCHLD, &saved, NULL), 0);
+	EXPECT(err, CERR_UNKNOWN);
+	EXPECT(code, -1);
+	return ret;
+}
+
+static cerr_t t_capture_stream_error(FILE *output, void *user)
+{
+	(void)user;
+	// A write to the read-only pipe sets its stdio error indicator.
+	return fputc('x', output) == EOF && ferror(output) ? CERR_OK : CERR_STATE;
+}
+
+static int t_capture_read_error()
+{
+	int ret = 0;
+	int code;
+	const char *args[] = {"/bin/true", NULL};
+	EXPECT(cproc_run_capture(args, t_capture_stream_error, NULL, &code), CERR_DESC);
+	EXPECT(code, 0);
+	return ret;
+}
+#endif
+
+static int t_cfs_open_private()
+{
+	int ret	    = 0;
+	void *file  = NULL;
+	void *other = NULL;
+	EXPECT(cfs_open_private(TEST_FILE, NULL, &file), CERR_VAL);
+	EXPECT(cfs_open_private(TEST_FILE, "w+bxN", &file), CERR_VAL);
+	EXPECT(cfs_open_private(TEST_FILE, "w+x", &file), CERR_OK);
+	if (!file) {
+		return 1;
+	}
+#ifdef C_WIN
+	DWORD flags = 0;
+	EXPECT(GetHandleInformation((HANDLE)_get_osfhandle(_fileno(file)), &flags), 1);
+	EXPECT(flags & HANDLE_FLAG_INHERIT, 0);
+#else
+	int flags = fcntl(fileno(file), F_GETFD);
+	EXPECT(flags >= 0 && (flags & FD_CLOEXEC), 1);
+#endif
+	EXPECT(cfs_write(file, "a", 1), CERR_OK);
+	EXPECT(cfs_open_private(TEST_FILE, "w+x", &other), CERR_EXIST);
+	EXPECT(cfs_close(file), CERR_OK);
+	EXPECT(cfs_open_private(TEST_FILE, "r", &file), CERR_OK);
+	char ch = 0;
+	EXPECT(cfs_read(file, &ch, 1), CERR_OK);
+	EXPECT(ch, 'a');
+	EXPECT(cfs_close(file), CERR_OK);
+	EXPECT(cfs_rmfile(TEST_FILE), CERR_OK);
 	return ret;
 }
 
@@ -555,7 +706,7 @@ static int t_csock()
 	cfs_unlink(path);
 
 #else
-	void *sock  = (void *)1;
+	void *sock = (void *)1;
 	void *peer;
 	int flags = 0;
 	int size  = 4096;
@@ -835,8 +986,32 @@ static int t_type()
 	return ret;
 }
 
-int main()
+int main(int argc, char **argv)
 {
+	if (argc > 1 && cstreq(argv[1], "--capture-args")) {
+#ifdef C_WIN
+		_setmode(_fileno(stdout), _O_BINARY);
+		_setmode(_fileno(stderr), _O_BINARY);
+#endif
+		puts("out");
+		fflush(stdout);
+		fputs("err\032\n", stderr);
+		fflush(stderr);
+		for (int i = 2; i < argc; i++) {
+			printf("<%s>\n", argv[i]);
+		}
+		return 23;
+	}
+	if (argc > 1 && cstreq(argv[1], "--capture-large")) {
+		char buf[4096] = {0};
+		for (int i = 0; i < 64; i++) {
+			if (fwrite(buf, 1, sizeof(buf), stdout) != sizeof(buf)) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
 	int ret = 0;
 
 	c_print_init();
@@ -844,8 +1019,17 @@ int main()
 	EXPECT(t_mem_stats(), 0);
 	EXPECT(t_cerr(), 0);
 	EXPECT(t_cproc(), 0);
+	EXPECT(t_cproc_capture(argv[0]), 0);
+	EXPECT(t_cfs_open_private(), 0);
 	EXPECT(t_cfs(), 0);
 #ifdef C_LINUX
+	EXPECT(t_capture_spawn_errors(), 0);
+	EXPECT(t_capture_fdopen_failure(), 0);
+	EXPECT(t_capture_spawn_nomem(), 0);
+	EXPECT(t_capture_unexpected_status(), 0);
+	EXPECT(t_capture_no_descriptors(), 0);
+	EXPECT(t_capture_no_wait_status(), 0);
+	EXPECT(t_capture_read_error(), 0);
 	EXPECT(t_cfs_nonseekable(), 0);
 	EXPECT(t_cfs_seek_reset_failure(), 0);
 #endif

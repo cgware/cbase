@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 cerr_t cfs_open(const char *path, const char *mode, void **file);
+cerr_t cfs_open_private(const char *path, const char *mode, void **file);
 cerr_t cfs_close(void *file);
 
 cerr_t cfs_write(void *file, const void *data, size_t size);
