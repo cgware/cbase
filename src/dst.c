@@ -19,6 +19,22 @@ size_t dputv_std(dst_t dst, const char *fmt, va_list args)
 	return MAX(len, 0);
 }
 
+size_t dputs_file(dst_t dst, strv_t str)
+{
+	return dst.dst && str.data ? fwrite(str.data, 1, str.len, dst.dst) : 0;
+}
+
+size_t dputv_file(dst_t dst, const char *fmt, va_list args)
+{
+	if (dst.dst == NULL || fmt == NULL) {
+		return 0;
+	}
+
+	int len = vfprintf(dst.dst, fmt, args);
+
+	return MAX(len, 0);
+}
+
 size_t dputs_buf(dst_t dst, strv_t str)
 {
 	if (dst.dst == NULL || str.data == NULL || str.len + 1 > dst.size / sizeof(char) - dst.off) {

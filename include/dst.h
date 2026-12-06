@@ -33,6 +33,9 @@ struct dst_s {
 size_t dputs_std(dst_t dst, strv_t str);
 size_t dputv_std(dst_t dst, const char *fmt, va_list args);
 
+size_t dputs_file(dst_t dst, strv_t str);
+size_t dputv_file(dst_t dst, const char *fmt, va_list args);
+
 size_t dputs_buf(dst_t dst, strv_t str);
 size_t dputv_buf(dst_t dst, const char *fmt, va_list args);
 
@@ -42,6 +45,7 @@ size_t dputf(dst_t dst, const char *fmt, ...);
 
 #define DST_NONE()	      ((dst_t){0})
 #define DST_STD()	      ((dst_t){.puts = dputs_std, .putv = dputv_std})
+#define DST_FILE(_file)	      ((dst_t){.puts = dputs_file, .putv = dputv_file, .dst = _file})
 #define DST_BUFN(_buf, _size) ((dst_t){.puts = dputs_buf, .putv = dputv_buf, .dst = _buf, .size = _size})
 #define DST_BUF(_buf)	      DST_BUFN(_buf, sizeof(_buf))
 

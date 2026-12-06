@@ -5,6 +5,7 @@
 #include "dst.h"
 
 #include <stddef.h>
+#include <stdio.h>
 
 cerr_t cfs_open(const char *path, const char *mode, void **file);
 cerr_t cfs_open_private(const char *path, const char *mode, void **file);
@@ -12,6 +13,11 @@ cerr_t cfs_close(void *file);
 
 cerr_t cfs_write(void *file, const void *data, size_t size);
 cerr_t cfs_read(void *file, void *data, size_t size);
+
+cerr_t cfs_flush(void *file);
+cerr_t cfs_getpos(void *file, fpos_t *pos);
+cerr_t cfs_setpos(void *file, const fpos_t *pos);
+cerr_t cfs_seek_end(void *file);
 
 cerr_t cfs_du(void *file, size_t *size);
 

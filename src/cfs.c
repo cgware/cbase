@@ -83,14 +83,18 @@ cerr_t cfs_open_private(const char *path, const char *mode, void **file)
 	return cfs_open(path, private_mode, file);
 }
 
+static cerr_t stream_error(void)
+{
+	return errno == EBADF ? CERR_DESC : CERR_UNKNOWN;
+}
+
 cerr_t cfs_close(void *file)
 {
 	if (file == NULL) {
 		return CERR_VAL;
 	}
 
-	fclose(file);
-	return CERR_OK;
+	return fclose(file) == 0 ? CERR_OK : stream_error();
 }
 
 cerr_t cfs_write(void *file, const void *data, size_t size)
@@ -102,11 +106,7 @@ cerr_t cfs_write(void *file, const void *data, size_t size)
 	errno	   = 0;
 	size_t cnt = fwrite(data, size, 1, file);
 	if (cnt != 1) {
-		cerr_t ret = CERR_UNKNOWN;
-		switch (errno) {
-		case EBADF: ret = CERR_DESC; break;
-		}
-		return ret;
+		return stream_error();
 	}
 
 	return CERR_OK;
@@ -145,19 +145,61 @@ cerr_t cfs_read(void *file, void *data, size_t size)
 	return CERR_OK;
 }
 
+cerr_t cfs_flush(void *file)
+{
+	if (!file) {
+		return CERR_VAL;
+	}
+
+	if (fflush(file)) {
+		return stream_error();
+	}
+
+	return ferror(file) ? CERR_UNKNOWN : CERR_OK;
+}
+
+cerr_t cfs_getpos(void *file, fpos_t *pos)
+{
+	if (!file || !pos) {
+		return CERR_VAL;
+	}
+
+	return fgetpos(file, pos) == 0 ? CERR_OK : CERR_DESC;
+}
+
+cerr_t cfs_setpos(void *file, const fpos_t *pos)
+{
+	if (!file || !pos) {
+		return CERR_VAL;
+	}
+
+	return fsetpos(file, pos) == 0 ? CERR_OK : CERR_DESC;
+}
+
+cerr_t cfs_seek_end(void *file)
+{
+	if (!file) {
+		return CERR_VAL;
+	}
+
+	return fseek(file, 0L, SEEK_END) == 0 ? CERR_OK : CERR_DESC;
+}
+
 cerr_t cfs_du(void *file, size_t *size)
 {
 	if (file == NULL || size == NULL) {
 		return CERR_VAL;
 	}
 
-	if (fseek(file, 0L, SEEK_END) != 0) {
+	if (cfs_seek_end(file)) {
 		return CERR_DESC;
 	}
+
 	long length = ftell(file);
 	if (length < 0 || fseek(file, 0L, SEEK_SET) != 0) {
 		return CERR_DESC;
 	}
+
 	*size = (size_t)length;
 
 	return CERR_OK;

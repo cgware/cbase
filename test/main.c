@@ -531,6 +531,39 @@ static int t_cfs_open_private()
 	return ret;
 }
 
+static int t_cfs_stream()
+{
+	int ret	   = 0;
+	FILE *file = tmpfile();
+	if (!file) {
+		return 1;
+	}
+
+	fpos_t start;
+	EXPECT(cfs_getpos(NULL, &start), CERR_VAL);
+	EXPECT(cfs_getpos(file, NULL), CERR_VAL);
+	EXPECT(cfs_getpos(file, &start), CERR_OK);
+	EXPECT(cfs_setpos(file, NULL), CERR_VAL);
+	EXPECT(cfs_flush(NULL), CERR_VAL);
+	EXPECT(cfs_seek_end(NULL), CERR_VAL);
+
+	EXPECT(dputs(DST_FILE(file), STRV("abc")), 3);
+	EXPECT(dputf(DST_FILE(file), "%d", 42), 2);
+	EXPECT(dputf(DST_FILE(NULL), "%d", 1), 0);
+	EXPECT(dputs(DST_FILE(NULL), STRV("a")), 0);
+	EXPECT(cfs_flush(file), CERR_OK);
+	EXPECT(cfs_setpos(file, &start), CERR_OK);
+	EXPECT(cfs_write(file, "x", 1), CERR_OK);
+	EXPECT(cfs_seek_end(file), CERR_OK);
+	EXPECT(cfs_write(file, "!", 1), CERR_OK);
+	EXPECT(cfs_setpos(file, &start), CERR_OK);
+	char buf[7] = {0};
+	EXPECT(cfs_read(file, buf, 6), CERR_OK);
+	EXPECT(cstreq(buf, "xbc42!"), 1);
+	EXPECT(cfs_close(file), CERR_OK);
+	return ret;
+}
+
 static int t_cfs()
 {
 	int ret = 0;
@@ -701,6 +734,25 @@ static int t_cfs_resolve(void)
 }
 
 #ifdef C_LINUX
+static int t_cfs_write_failure()
+{
+	int ret	   = 0;
+	void *file = NULL;
+	char buffer[256];
+
+	EXPECT(cfs_open("/dev/full", "wb", &file), CERR_OK);
+	if (!file) {
+		return 1;
+	}
+	EXPECT(setvbuf(file, buffer, _IOFBF, sizeof(buffer)), 0);
+	EXPECT(fputc('x', file), 'x');
+	EXPECT(cfs_flush(file), CERR_UNKNOWN);
+	EXPECT(cfs_flush(file), CERR_UNKNOWN);
+	EXPECT(fputc('y', file), 'y');
+	EXPECT(cfs_close(file), CERR_UNKNOWN);
+	return ret;
+}
+
 static int t_cfs_nonseekable()
 {
 	int ret = 0;
@@ -1297,6 +1349,7 @@ int main(int argc, char **argv)
 	EXPECT(t_cproc(), 0);
 	EXPECT(t_cproc_capture(argv[0]), 0);
 	EXPECT(t_cproc_shared_output(), 0);
+	EXPECT(t_cfs_stream(), 0);
 	EXPECT(t_cfs_open_private(), 0);
 	EXPECT(t_cfs(), 0);
 	EXPECT(t_cfs_path_root_len(), 0);
@@ -1313,6 +1366,7 @@ int main(int argc, char **argv)
 	EXPECT(t_capture_no_descriptors(), 0);
 	EXPECT(t_capture_no_wait_status(), 0);
 	EXPECT(t_capture_read_error(), 0);
+	EXPECT(t_cfs_write_failure(), 0);
 	EXPECT(t_cfs_nonseekable(), 0);
 	EXPECT(t_cfs_seek_reset_failure(), 0);
 #endif
