@@ -402,7 +402,7 @@ static cerr_t append_components(char *out, size_t size, size_t *len, size_t root
 	return CERR_OK;
 }
 
-cerr_t cfs_resolve(strv_t base, strv_t path, char *out, size_t size)
+cerr_t cfs_path_resolve(strv_t base, strv_t path, char *out, size_t size)
 {
 	if (!out || !size || (!path.data && path.len) || (!base.data && base.len)) {
 		return CERR_VAL;
@@ -413,32 +413,45 @@ cerr_t cfs_resolve(strv_t base, strv_t path, char *out, size_t size)
 		path = STRV_NULL;
 	}
 
-	size_t root, len;
-	if (base.data) {
-		root = cfs_path_root_len(base);
-		if (!root) {
-			return CERR_VAL;
-		}
-		if (root >= size) {
-			return CERR_MEM;
-		}
-		for (size_t i = 0; i < root; i++) {
-			out[i] = is_sep(base.data[i]) ? C_PATH_SEP[0] : base.data[i];
-		}
-		len	   = root;
-		cerr_t err = append_components(out, size, &len, root, STRVN(base.data + root, base.len - root));
-		if (err) {
-			return err;
-		}
-	} else {
-		cerr_t err = cfs_getcwd(out, size);
-		if (err) {
-			return err;
-		}
-		len  = strlen(out);
-		root = cfs_path_root_len(STRVN(out, len));
+	size_t root = cfs_path_root_len(base);
+	if (!root) {
+		return CERR_VAL;
 	}
 
+	if (root >= size) {
+		return CERR_MEM;
+	}
+
+	for (size_t i = 0; i < root; i++) {
+		out[i] = is_sep(base.data[i]) ? C_PATH_SEP[0] : base.data[i];
+	}
+
+	size_t len = root;
+	cerr_t err = append_components(out, size, &len, root, STRVN(base.data + root, base.len - root));
+	if (err) {
+		return err;
+	}
+
+	return append_components(out, size, &len, root, path);
+}
+
+cerr_t cfs_resolve(strv_t base, strv_t path, char *out, size_t size)
+{
+	if (base.data || base.len || cfs_path_root_len(path)) {
+		return cfs_path_resolve(base, path, out, size);
+	}
+
+	if (!path.data && path.len) {
+		return CERR_VAL;
+	}
+
+	cerr_t err = cfs_getcwd(out, size);
+	if (err) {
+		return err;
+	}
+
+	size_t len  = strlen(out);
+	size_t root = cfs_path_root_len(STRVN(out, len));
 	return append_components(out, size, &len, root, path);
 }
 

@@ -26,6 +26,8 @@ cerr_t cfs_rmfile(const char *path);
 
 size_t cfs_path_root_len(strv_t path);
 
+cerr_t cfs_path_resolve(strv_t base, strv_t path, char *out, size_t size);
+
 cerr_t cfs_resolve(strv_t base, strv_t path, char *out, size_t size);
 
 cerr_t cfs_getcwd(char *path, size_t size);

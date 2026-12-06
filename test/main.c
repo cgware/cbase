@@ -650,6 +650,18 @@ static int t_cfs_path_root_len(void)
 	return ret;
 }
 
+static int t_cfs_path_resolve(void)
+{
+	int ret = 0;
+	char out[C_MAX_PATH];
+
+	EXPECT(cfs_path_resolve(STRV_NULL, STRV("child"), out, sizeof(out)), CERR_VAL);
+	EXPECT(cfs_path_resolve(STRV_NULL, STRV("/dir/../file"), out, sizeof(out)), CERR_OK);
+	EXPECT(cstreq(out, C_PATH_SEP "file"), 1);
+
+	return ret;
+}
+
 static int t_cfs_resolve(void)
 {
 	int ret = 0;
@@ -1288,6 +1300,7 @@ int main(int argc, char **argv)
 	EXPECT(t_cfs_open_private(), 0);
 	EXPECT(t_cfs(), 0);
 	EXPECT(t_cfs_path_root_len(), 0);
+	EXPECT(t_cfs_path_resolve(), 0);
 	EXPECT(t_cfs_resolve(), 0);
 #ifdef C_LINUX
 	EXPECT(t_output_owner_limits(argv[0]), 0);
