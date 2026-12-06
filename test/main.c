@@ -516,7 +516,7 @@ static int t_cfs_open_private()
 	EXPECT(GetHandleInformation((HANDLE)_get_osfhandle(_fileno(file)), &flags), 1);
 	EXPECT(flags & HANDLE_FLAG_INHERIT, 0);
 #else
-	int flags = fcntl(fileno(file), F_GETFD);
+	int flags   = fcntl(fileno(file), F_GETFD);
 	EXPECT(flags >= 0 && (flags & FD_CLOEXEC), 1);
 #endif
 	EXPECT(cfs_write(file, "a", 1), CERR_OK);
@@ -628,6 +628,63 @@ static int t_cfs()
 	EXPECT(cfs_unlink(TEST_FILE), CERR_UNSUPPORTED);
 #endif
 
+	return ret;
+}
+
+static int t_cfs_path_root_len(void)
+{
+	int ret = 0;
+
+	EXPECT(cfs_path_root_len(STRV_NULL), 0);
+	EXPECT(cfs_path_root_len(STRV("")), 0);
+	EXPECT(cfs_path_root_len(STRV("pkg/lib")), 0);
+	EXPECT(cfs_path_root_len(STRV("/pkg")), 1);
+	EXPECT(cfs_path_root_len(STRV("C:/pkg")), 3);
+	EXPECT(cfs_path_root_len(STRV("z:\\pkg")), 3);
+	EXPECT(cfs_path_root_len(STRV("C:pkg")), 0);
+	EXPECT(cfs_path_root_len(STRV("1:/pkg")), 0);
+#ifdef C_WIN
+	EXPECT(cfs_path_root_len(STRV("\\\\host\\share")), sizeof("\\\\host\\share") - 1);
+#endif
+
+	return ret;
+}
+
+static int t_cfs_resolve(void)
+{
+	int ret = 0;
+	char out[C_MAX_PATH], cwd[C_MAX_PATH];
+
+	EXPECT(cfs_resolve(STRV_NULL, STRV("."), NULL, sizeof(out)), CERR_VAL);
+	EXPECT(cfs_resolve(STRV_NULL, STRV("."), out, 0), CERR_VAL);
+	EXPECT(cfs_resolve(STRVN(NULL, 1), STRV("."), out, sizeof(out)), CERR_VAL);
+	EXPECT(cfs_resolve(STRV_NULL, STRVN(NULL, 1), out, sizeof(out)), CERR_VAL);
+	EXPECT(cfs_resolve(STRV("relative"), STRV("child"), out, sizeof(out)), CERR_VAL);
+	EXPECT(cfs_resolve(STRV_NULL, STRV("."), out, 1), CERR_MEM);
+	EXPECT(cfs_getcwd(cwd, sizeof(cwd)), CERR_OK);
+	EXPECT(cfs_resolve(STRV_NULL, STRV("."), out, sizeof(out)), CERR_OK);
+	EXPECT(cstreq(out, cwd), 1);
+
+	EXPECT(cfs_resolve(STRV("/work/lib/./pkg/.."), STRV("../inc//api"), out, sizeof(out)), CERR_OK);
+	EXPECT(cstreq(out, C_PATH_SEP "work" C_PATH_SEP "inc" C_PATH_SEP "api"), 1);
+	EXPECT(cfs_resolve(STRV("/ignored"), STRV("C:/a/../../b"), out, sizeof(out)), CERR_OK);
+	EXPECT(cstreq(out, "C:" C_PATH_SEP "b"), 1);
+	EXPECT(cfs_resolve(STRV("/x"), STRV("../../"), out, sizeof(out)), CERR_OK);
+	EXPECT(cstreq(out, C_PATH_SEP), 1);
+
+	EXPECT(cfs_resolve(STRV("/"), STRV_NULL, out, 1), CERR_MEM);
+	EXPECT(cfs_resolve(STRV("/abc"), STRV_NULL, out, 4), CERR_MEM);
+	EXPECT(cfs_resolve(STRV("/a"), STRV("b"), out, 4), CERR_MEM);
+	EXPECT(cfs_resolve(STRV("/a"), STRV("b"), out, 5), CERR_OK);
+	EXPECT(cstreq(out, C_PATH_SEP "a" C_PATH_SEP "b"), 1);
+#ifdef C_WIN
+	EXPECT(cfs_resolve(STRV_NULL, STRV("//host/share/dir/../.."), out, sizeof(out)), CERR_OK);
+	EXPECT(cstreq(out, "\\\\host\\share"), 1);
+	EXPECT(cfs_resolve(STRV("//host/share"), STRV("dir/../../file"), out, sizeof(out)), CERR_OK);
+	EXPECT(cstreq(out, "\\\\host\\share\\file"), 1);
+	EXPECT(cfs_resolve(STRV_NULL, STRV("//host/share/dir/../../../file"), out, sizeof(out)), CERR_OK);
+	EXPECT(cstreq(out, "\\\\host\\share\\file"), 1);
+#endif
 	return ret;
 }
 
@@ -1230,6 +1287,8 @@ int main(int argc, char **argv)
 	EXPECT(t_cproc_shared_output(), 0);
 	EXPECT(t_cfs_open_private(), 0);
 	EXPECT(t_cfs(), 0);
+	EXPECT(t_cfs_path_root_len(), 0);
+	EXPECT(t_cfs_resolve(), 0);
 #ifdef C_LINUX
 	EXPECT(t_output_owner_limits(argv[0]), 0);
 	EXPECT(t_output_thread_failure(), 0);
