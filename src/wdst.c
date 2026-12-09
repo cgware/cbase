@@ -7,6 +7,18 @@
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 
+void wdst_begin_std(wdst_t dst)
+{
+	(void)dst;
+	c_startw(stdout);
+}
+
+void wdst_end_std(wdst_t dst)
+{
+	(void)dst;
+	c_endw(stdout);
+}
+
 size_t wdputs_std(wdst_t dst, wstrv_t str)
 {
 	(void)dst;

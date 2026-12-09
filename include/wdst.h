@@ -21,6 +21,7 @@ typedef struct wstrv_s {
 typedef struct wdst_s wdst_t;
 typedef size_t (*wdputs_fn)(wdst_t wdst, wstrv_t str);
 typedef size_t (*wdputv_fn)(wdst_t wdst, const wchar_t *fmt, va_list args);
+typedef void (*wdst_hook_fn)(wdst_t wdst);
 struct wdst_s {
 	wdputs_fn wputs;
 	wdputv_fn wputv;
@@ -28,7 +29,12 @@ struct wdst_s {
 	size_t off;
 	void *dst;
 	void *priv;
+	wdst_hook_fn begin;
+	wdst_hook_fn end;
 };
+
+void wdst_begin_std(wdst_t dst);
+void wdst_end_std(wdst_t dst);
 
 size_t wdputs_std(wdst_t dst, wstrv_t str);
 size_t wdputv_std(wdst_t dst, const wchar_t *fmt, va_list args);
@@ -41,7 +47,7 @@ size_t wdputv(wdst_t dst, const wchar_t *fmt, va_list args);
 size_t wdputf(wdst_t dst, const wchar_t *fmt, ...);
 
 #define WDST_NONE()	       ((wdst_t){0})
-#define WDST_STD()	       ((wdst_t){.wputs = wdputs_std, .wputv = wdputv_std})
+#define WDST_STD()	       ((wdst_t){.wputs = wdputs_std, .wputv = wdputv_std, .begin = wdst_begin_std, .end = wdst_end_std})
 #define WDST_BUFN(_buf, _size) ((wdst_t){.wputs = wdputs_buf, .wputv = wdputv_buf, .dst = _buf, .size = _size})
 #define WDST_BUF(_buf)	       WDST_BUFN(_buf, sizeof(_buf))
 

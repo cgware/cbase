@@ -1292,23 +1292,27 @@ static int t_wprint()
 static int t_char()
 {
 	int ret = 0;
+	wdst_t wdst = WDST_STD();
+	if (wdst.begin == NULL || wdst.end == NULL) {
+		return 1;
+	}
 
 	EXPECT(dputs(DST_STD(), STRV("┌─┬─┐")), 5 * 3);
-	c_startw(stdout);
-	EXPECT(wdputs(WDST_STD(), WSTRV(L"\u250C\u2500\u252C\u2500\u2510")), 5);
-	c_endw(stdout);
+	wdst.begin(wdst);
+	EXPECT(wdputs(wdst, WSTRV(L"\u250C\u2500\u252C\u2500\u2510")), 5);
+	wdst.end(wdst);
 	c_printf("\n");
 
 	EXPECT(dputf(DST_STD(), "├─┼─┤"), 5 * 3);
-	c_startw(stdout);
-	EXPECT(wdputf(WDST_STD(), L"\u251C\u2500\u253C\u2500\u2524"), 5);
-	c_endw(stdout);
+	wdst.begin(wdst);
+	EXPECT(wdputf(wdst, L"\u251C\u2500\u253C\u2500\u2524"), 5);
+	wdst.end(wdst);
 	c_printf("\n");
 
 	EXPECT(dputf(DST_STD(), "└─┴─┘"), 5 * 3);
-	c_startw(stdout);
-	EXPECT(wdputf(WDST_STD(), L"\u2514\u2500\u2534\u2500\u2518"), 5);
-	c_endw(stdout);
+	wdst.begin(wdst);
+	EXPECT(wdputf(wdst, L"\u2514\u2500\u2534\u2500\u2518"), 5);
+	wdst.end(wdst);
 	c_printf("\n");
 
 	return ret;
