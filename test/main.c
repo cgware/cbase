@@ -138,6 +138,60 @@ static int t_mem_stats()
 	return ret;
 }
 
+static int t_mem_stats_scope_enter(void)
+{
+	mem_stats_t parent = {0};
+	mem_stats_scope_t outer, paused;
+	mem_stats_scope_enter(&outer, &parent);
+	mem_stats_alloc(3);
+
+	mem_stats_scope_enter(&paused, NULL);
+	mem_stats_alloc(5);
+	int ret = mem_stats_get() != NULL || parent.mem != 3 || parent.allocs != 1;
+
+	mem_stats_scope_leave(&paused);
+	mem_stats_scope_leave(&outer);
+	return ret;
+}
+
+static int t_mem_stats_scope_leave(void)
+{
+	mem_stats_t base = {0}, parent = {0}, child = {0};
+	const mem_stats_t *previous = mem_stats_set(&base);
+	mem_stats_scope_t outer, inner;
+	mem_stats_scope_enter(&outer, &parent);
+	mem_stats_scope_enter(&inner, &child);
+	mem_stats_alloc(2);
+
+	mem_stats_scope_leave(&inner);
+	int ret = mem_stats_get() != &parent;
+	mem_stats_alloc(3);
+
+	mem_stats_scope_leave(&outer);
+	ret |= mem_stats_get() != &base;
+	mem_stats_alloc(5);
+	ret |= child.mem != 2 || parent.mem != 3 || base.mem != 5;
+
+	mem_stats_set((mem_stats_t *)previous);
+	return ret;
+}
+
+static int t_mem_stats_set_scoped(void)
+{
+	const mem_stats_t *previous = mem_stats_get();
+	mem_stats_t original = {0}, replacement = {0};
+	mem_stats_scope_t scope;
+	mem_stats_scope_enter(&scope, &original);
+	mem_stats_alloc(2);
+
+	int ret = mem_stats_set(&replacement) != &original;
+	mem_stats_alloc(3);
+	ret |= original.mem != 2 || replacement.mem != 3;
+
+	mem_stats_scope_leave(&scope);
+	return ret || mem_stats_get() != previous;
+}
+
 static int t_cerr()
 {
 	int ret = 0;
@@ -1345,6 +1399,9 @@ int main(int argc, char **argv)
 	c_print_init();
 
 	EXPECT(t_mem_stats(), 0);
+	EXPECT(t_mem_stats_scope_enter(), 0);
+	EXPECT(t_mem_stats_scope_leave(), 0);
+	EXPECT(t_mem_stats_set_scoped(), 0);
 	EXPECT(t_cerr(), 0);
 	EXPECT(t_cproc(), 0);
 	EXPECT(t_cproc_capture(argv[0]), 0);
